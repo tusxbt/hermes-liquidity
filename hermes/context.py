@@ -1,0 +1,54 @@
+"""Runtime context: one object holding the HTTP client, every data source and
+the local database. Analysis functions and agent tools both take this.
+"""
+
+from __future__ import annotations
+
+from types import TracebackType
+
+from .config import Config
+from .http import HttpClient
+from .sources import DexScreener, GMGN, Helius, Jupiter, SolanaRpc, XSearch
+from .storage import Storage
+
+
+class Hermes:
+    def __init__(self, config: Config):
+        self.config = config
+        self.http = HttpClient(
+            timeout=config.http_timeout, cache_ttl=config.cache_ttl_seconds
+        )
+        self.dex = DexScreener(self.http)
+        self.jupiter = Jupiter(self.http)
+        self.rpc = SolanaRpc(self.http, config.helius_rpc_url)
+        self.helius = Helius(self.http, config.helius_api_key)
+        self.gmgn = GMGN(self.http, enabled=config.enable_gmgn)
+        self.x = XSearch(self.http, config.x_bearer_token)
+        self.db = Storage(config.db_path)
+
+    async def aclose(self) -> None:
+        await self.http.aclose()
+        self.db.close()
+
+    async def __aenter__(self) -> "Hermes":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    def capabilities(self) -> dict[str, bool]:
+        """Which analyses are fully available with the current keys."""
+        return {
+            "prices_and_pairs": True,
+            "onchain_state": True,
+            "swap_forensics": self.helius.available,
+            "smart_money": self.config.enable_gmgn,
+            "lore": self.x.available,
+            "agent": bool(self.config.anthropic_api_key),
+            "telegram_alerts": not self.config.missing_for("telegram"),
+        }
