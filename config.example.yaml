@@ -26,11 +26,46 @@ thresholds:
 
 # --- agent ------------------------------------------------------------------
 agent:
-  model: claude-opus-5
-  effort: high            # low | medium | high | xhigh | max
-  max_tokens: 32000
+  backend: hermes         # hermes (NousResearch) | claude (Anthropic)
   max_iterations: 24      # tool rounds before giving up on one question
-  show_thinking: false    # stream summarised reasoning in `hermes ask`
+  show_thinking: false    # log reasoning (<think> blocks / summarised thinking)
+
+  # NousResearch Hermes over any OpenAI-compatible endpoint.
+  hermes:
+    # base_url MUST include the API prefix. Pick the line for your setup:
+    #   vLLM        http://localhost:8000/v1
+    #   Ollama      http://localhost:11434/v1
+    #   llama.cpp   http://localhost:8080/v1
+    #   OpenRouter  https://openrouter.ai/api/v1
+    base_url: http://localhost:8000/v1
+
+    # Exact string depends on the server. vLLM/HF use the repo id; Ollama uses
+    # the local tag (e.g. hermes3:70b); OpenRouter uses nousresearch/hermes-4-70b.
+    # Check your provider's model list — a wrong string returns 404.
+    model: NousResearch/Hermes-4-70B
+
+    # Env var holding the key, for hosted providers. Ignored when unset locally.
+    api_key_env: HERMES_API_KEY
+
+    max_tokens: 4096
+    # Lower than Nous's chat recommendation on purpose: tool-call JSON has to
+    # parse, and sampling noise shows up there first.
+    temperature: 0.3
+
+    # auto = send the tools field, accept either native tool_calls or <tool_call>
+    #        text (works on vLLM with a parser and on Ollama without one)
+    # on   = require the server to parse tool calls natively
+    # off  = never send the tools field; schemas go in the system prompt only
+    native_tools: auto
+
+    request_timeout: 600    # local inference on a 70B is slow
+    reasoning: false        # Hermes 4 hybrid reasoning
+
+  # Used only when backend: claude
+  claude:
+    model: claude-opus-5
+    effort: high            # low | medium | high | xhigh | max
+    max_tokens: 32000
 
 # --- watch daemon -----------------------------------------------------------
 watch:

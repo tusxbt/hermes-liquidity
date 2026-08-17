@@ -165,7 +165,9 @@ class Watcher:
         """Ask Claude for the alert prose. Falls back to heuristics on failure."""
         if not self.hermes.config.watch.explain_with_agent:
             return None
-        if not self.hermes.config.anthropic_api_key:
+        available, reason = self.hermes.agent_available()
+        if not available:
+            log.debug("agent not configured (%s); using heuristics", reason)
             return None
         try:
             if self._agent is None:

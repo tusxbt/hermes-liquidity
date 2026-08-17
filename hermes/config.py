@@ -55,12 +55,43 @@ class Thresholds:
 
 
 @dataclass(frozen=True)
-class AgentConfig:
+class HermesModelConfig:
+    """NousResearch Hermes, served over any OpenAI-compatible endpoint.
+
+    `base_url` must include the API prefix. Common setups:
+      vLLM       http://localhost:8000/v1
+      Ollama     http://localhost:11434/v1
+      OpenRouter https://openrouter.ai/api/v1   (api_key_env: OPENROUTER_API_KEY)
+    """
+
+    base_url: str = "http://localhost:8000/v1"
+    model: str = "NousResearch/Hermes-4-70B"
+    api_key_env: str = "HERMES_API_KEY"
+    max_tokens: int = 4_096
+    # Lower than Nous's chat recommendation: tool-call JSON needs to parse, and
+    # sampling noise shows up there first.
+    temperature: float = 0.3
+    # auto = send the tools field and accept either native tool_calls or
+    # <tool_call> text; on = require native; off = prompt-embedded schemas only.
+    native_tools: str = "auto"
+    request_timeout: float = 600.0
+    reasoning: bool = False  # Hermes 4 hybrid reasoning
+
+
+@dataclass(frozen=True)
+class ClaudeModelConfig:
     model: str = "claude-opus-5"
     effort: str = "high"  # low | medium | high | xhigh | max
     max_tokens: int = 32_000
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    backend: str = "hermes"  # hermes | claude
     max_iterations: int = 24
     show_thinking: bool = False
+    hermes: HermesModelConfig = field(default_factory=HermesModelConfig)
+    claude: ClaudeModelConfig = field(default_factory=ClaudeModelConfig)
 
 
 @dataclass(frozen=True)
@@ -122,6 +153,9 @@ class Config:
 def _dataclass_from(cls: Any, data: dict[str, Any] | None, base: Any) -> Any:
     """Apply a dict of overrides onto an existing dataclass instance.
 
+    Nested dataclass fields (agent.hermes, agent.claude) recurse, so a YAML block
+    that sets one key keeps the defaults for its siblings.
+
     Keys whose value is null are dropped so the field keeps its default. This
     matters because a YAML list whose entries are all commented out parses as
     `None`, not `[]` — and `tokens: None` would otherwise break every caller
@@ -129,11 +163,22 @@ def _dataclass_from(cls: Any, data: dict[str, Any] | None, base: Any) -> Any:
     """
     if not data:
         return base
-    valid = set(cls.__dataclass_fields__)
-    unknown = set(data) - valid
+    fields = cls.__dataclass_fields__
+    unknown = set(data) - set(fields)
     if unknown:
         raise ValueError(f"unknown keys in {cls.__name__.lower()} config: {sorted(unknown)}")
-    overrides = {k: v for k, v in data.items() if v is not None}
+
+    overrides: dict[str, Any] = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+        current = getattr(base, key)
+        if hasattr(current, "__dataclass_fields__"):
+            if not isinstance(value, dict):
+                raise ValueError(f"{cls.__name__.lower()}.{key} must be a mapping")
+            overrides[key] = _dataclass_from(type(current), value, current)
+        else:
+            overrides[key] = value
     return replace(base, **overrides) if overrides else base
 
 

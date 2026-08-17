@@ -404,7 +404,20 @@ async def test_capabilities_reflect_missing_keys(make_hermes):
 
     assert caps["prices_and_pairs"] is True
     assert caps["swap_forensics"] is False
-    assert caps["agent"] is False
+    # The default backend is a self-hosted Hermes endpoint, which needs no key.
+    assert caps["agent"] is True
+
+
+async def test_claude_backend_without_key_reports_unavailable(make_hermes):
+
+    from hermes.config import AgentConfig
+
+    router = FakeRouter()
+    async with make_hermes(router, agent=AgentConfig(backend="claude")) as hermes:
+        available, reason = hermes.agent_available()
+
+    assert available is False
+    assert reason == "ANTHROPIC_API_KEY"
 
 
 # --- regressions ------------------------------------------------------------

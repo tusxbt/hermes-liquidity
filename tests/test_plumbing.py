@@ -22,12 +22,15 @@ def test_yaml_overrides_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     config_file = tmp_path / "config.yaml"
     config_file.write_text(
-        "thresholds:\n  pump_pct: 60.0\nagent:\n  effort: max\nwatch:\n  interval_seconds: 30\n"
+        "thresholds:\n  pump_pct: 60.0\n"
+        "agent:\n  backend: claude\n  claude:\n    effort: max\n"
+        "watch:\n  interval_seconds: 30\n"
     )
     config = load_config(str(config_file), env_file=str(tmp_path / "missing.env"))
     assert config.thresholds.pump_pct == 60.0
     assert config.thresholds.dump_pct == Thresholds().dump_pct  # untouched default
-    assert config.agent.effort == "max"
+    assert config.agent.backend == "claude"
+    assert config.agent.claude.effort == "max"
     assert config.watch.interval_seconds == 30
 
 

@@ -112,17 +112,10 @@ async def cmd_why(hermes: Hermes, args: argparse.Namespace) -> int:
     with console.status("[dim]gathering swaps and liquidity events…[/dim]"):
         report = await explain_move(hermes, args.token, hours=args.hours)
 
-    if args.explain and hermes.config.anthropic_api_key:
+    if args.explain:
         from .models import to_dict
 
-        try:
-            agent = Agent(hermes)
-            with console.status("[dim]asking Hermes for a read…[/dim]"):
-                report.summary = await agent.write_alert({"analysis": to_dict(report)})
-        except AgentError as exc:
-            err_console.print(f"[yellow]agent unavailable: {esc(str(exc))}[/yellow]")
-    elif args.explain:
-        err_console.print("[yellow]ANTHROPIC_API_KEY not set — skipping the written read.[/yellow]")
+        report.summary = await _narrate(hermes, {"analysis": to_dict(report)})
 
     render_causal(report)
     return 0
@@ -138,17 +131,39 @@ async def cmd_wallet(hermes: Hermes, args: argparse.Namespace) -> int:
 async def cmd_lore(hermes: Hermes, args: argparse.Namespace) -> int:
     report = await read_lore(hermes, args.token, hours=args.hours)
 
-    if args.explain and hermes.config.anthropic_api_key:
+    if args.explain:
         from .models import to_dict
 
-        try:
-            agent = Agent(hermes)
-            report.narrative = await agent.write_alert({"lore": to_dict(report)})
-        except AgentError as exc:
-            err_console.print(f"[yellow]agent unavailable: {esc(str(exc))}[/yellow]")
+        report.narrative = await _narrate(hermes, {"lore": to_dict(report)})
 
     render_lore(report)
     return 0
+
+
+async def _narrate(hermes: Hermes, evidence: dict[str, Any]) -> str | None:
+    """Ask the configured model for a written read. Returns None if unavailable."""
+    available, detail = hermes.agent_available()
+    if not available:
+        err_console.print(
+            f"[yellow]agent not configured ({esc(detail)}) — skipping the written read.[/yellow]"
+        )
+        return None
+
+    agent = None
+    try:
+        agent = Agent(hermes)
+        with console.status("[dim]asking Hermes for a read…[/dim]"):
+            return await agent.write_alert(evidence)
+    except AgentError as exc:
+        err_console.print(f"[yellow]agent unavailable: {esc(str(exc))}[/yellow]")
+        return None
+    finally:
+        if agent is not None:
+            await agent.aclose()
+
+
+def _agent_title(hermes: Hermes) -> str:
+    return f"Hermes · {hermes.config.agent.backend}"
 
 
 async def cmd_lp(hermes: Hermes, args: argparse.Namespace) -> int:
@@ -197,9 +212,13 @@ async def cmd_ask(hermes: Hermes, args: argparse.Namespace) -> int:
 
         agent.settings = replace(agent.settings, show_thinking=True)
 
-    answer = await agent.ask(question)
+    try:
+        answer = await agent.ask(question)
+    finally:
+        await agent.aclose()
+
     console.print()
-    console.print(Panel(answer, title="Hermes", border_style="bold cyan"))
+    console.print(Panel(answer, title=_agent_title(hermes), border_style="bold cyan"))
     return 0
 
 
@@ -212,34 +231,38 @@ async def cmd_chat(hermes: Hermes, _: argparse.Namespace) -> int:
 
     console.print(Panel(
         "Ask about tokens, wallets, pools or price moves.\n"
+        f"[dim]model: {esc(agent.backend.describe())}[/dim]\n"
         "[dim]/reset clears history · /quit exits[/dim]",
         title=BANNER,
         border_style="cyan",
     ))
 
-    while True:
-        try:
-            question = console.input("\n[bold cyan]you ›[/bold cyan] ").strip()
-        except (EOFError, KeyboardInterrupt):
-            console.print("\n[dim]bye[/dim]")
-            return 0
+    try:
+        while True:
+            try:
+                question = console.input("\n[bold cyan]you ›[/bold cyan] ").strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print("\n[dim]bye[/dim]")
+                return 0
 
-        if not question:
-            continue
-        if question in {"/quit", "/exit", "/q"}:
-            return 0
-        if question == "/reset":
-            agent.reset()
-            console.print("[dim]history cleared[/dim]")
-            continue
+            if not question:
+                continue
+            if question in {"/quit", "/exit", "/q"}:
+                return 0
+            if question == "/reset":
+                agent.reset()
+                console.print("[dim]history cleared[/dim]")
+                continue
 
-        try:
-            answer = await agent.ask(question)
-        except Exception as exc:  # noqa: BLE001 - keep the session alive
-            err_console.print(f"[red]error: {esc(str(exc))}[/red]")
-            continue
-        console.print()
-        console.print(Panel(answer, title="Hermes", border_style="bold cyan"))
+            try:
+                answer = await agent.ask(question)
+            except Exception as exc:  # noqa: BLE001 - keep the session alive
+                err_console.print(f"[red]error: {esc(str(exc))}[/red]")
+                continue
+            console.print()
+            console.print(Panel(answer, title=_agent_title(hermes), border_style="bold cyan"))
+    finally:
+        await agent.aclose()
 
 
 async def cmd_watch(hermes: Hermes, args: argparse.Namespace) -> int:
@@ -308,10 +331,11 @@ async def cmd_doctor(hermes: Hermes, _: argparse.Namespace) -> int:
     table.add_column("status")
     table.add_column("needs")
 
+    _, agent_detail = hermes.agent_available()
     needs = {
         "swap_forensics": "HELIUS_API_KEY",
         "lore": "X_BEARER_TOKEN",
-        "agent": "ANTHROPIC_API_KEY",
+        "agent": agent_detail,
         "telegram_alerts": "TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID",
         "smart_money": "enable_gmgn: true in config",
     }
@@ -324,7 +348,16 @@ async def cmd_doctor(hermes: Hermes, _: argparse.Namespace) -> int:
     console.print(Panel(table, title="configuration", border_style="cyan"))
     console.print(f"  [dim]RPC:[/dim] {hermes.config.helius_rpc_url.split('?')[0]}")
     console.print(f"  [dim]database:[/dim] {hermes.config.db_path}")
-    console.print(f"  [dim]model:[/dim] {hermes.config.agent.model} (effort {hermes.config.agent.effort})")
+    agent_ok, agent_detail = hermes.agent_available()
+    console.print(
+        f"  [dim]agent backend:[/dim] {hermes.config.agent.backend} — {esc(agent_detail)}"
+        + ("" if agent_ok else " [yellow](not configured)[/yellow]")
+    )
+    if hermes.config.agent.backend == "hermes":
+        console.print(
+            "  [dim]note:[/dim] a reachability check needs a real call — try "
+            "[dim]hermes ask \"hi\"[/dim]"
+        )
     return 0
 
 
@@ -385,7 +418,8 @@ async def run(argv: list[str] | None = None) -> int:
     async with Hermes(config) as hermes:
         try:
             return await COMMANDS[args.command](hermes, args)
-        except SourceError as exc:
+        except (SourceError, AgentError) as exc:
+            # Both carry an actionable message; a traceback would bury it.
             err_console.print(f"[red]{esc(str(exc))}[/red]")
             return 1
         except KeyboardInterrupt:
